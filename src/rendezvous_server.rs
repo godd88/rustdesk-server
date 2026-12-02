@@ -1,4 +1,5 @@
 use crate::common::*;
+use crate::every1s_registration::{Registration, START_FRAME};
 use crate::peer::*;
 use hbb_common::{
     allow_err, bail,
@@ -69,7 +70,6 @@ struct PunchReqEntry { tm: Instant, from_ip: String, to_ip: String, to_id: Strin
 static PUNCH_REQS: Lazy<TokioMutex<Vec<PunchReqEntry>>> = Lazy::new(|| TokioMutex::new(Vec::new()));
 const PUNCH_REQ_DEDUPE_SEC: u64 = 60;
 
-#[derive(Clone)]
 struct Inner {
     serial: i32,
     version: String,
@@ -77,6 +77,7 @@ struct Inner {
     mask: Option<Ipv4Network>,
     local_ip: String,
     sk: Option<sign::SecretKey>,
+    every1s_registration: Option<Registration>,
 }
 
 #[derive(Clone)]
@@ -139,6 +140,7 @@ impl RendezvousServer {
                 version,
                 software_url,
                 sk,
+                every1s_registration: Registration::from_config()?,
                 mask,
                 local_ip,
             }),
@@ -1177,11 +1179,23 @@ impl RendezvousServer {
                 }
             }
         } else {
-            let (a, mut b) = Framed::new(stream, BytesCodec::new()).split();
+            let mut framed = Framed::new(stream, BytesCodec::new());
+            let Ok(Some(Ok(first))) = timeout(30_000, framed.next()).await else {
+                return Ok(());
+            };
+            if first.as_ref() == START_FRAME {
+                if let Some(registration) = &self.inner.every1s_registration {
+                    registration.exchange(&mut framed, &self.pm).await?;
+                }
+                return Ok(());
+            }
+            let (a, mut b) = framed.split();
             sink = Some(Sink::TcpStream(a));
-            while let Ok(Some(Ok(bytes))) = timeout(30_000, b.next()).await {
-                if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
-                    break;
+            if self.handle_tcp(&first, &mut sink, addr, key, ws).await {
+                while let Ok(Some(Ok(bytes))) = timeout(30_000, b.next()).await {
+                    if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
+                        break;
+                    }
                 }
             }
         }

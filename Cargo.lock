@@ -1095,6 +1095,7 @@ dependencies = [
  "ping",
  "regex",
  "reqwest",
+ "ring 0.17.3",
  "rust-ini",
  "serde",
  "serde_derive",

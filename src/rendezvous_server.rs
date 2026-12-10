@@ -70,6 +70,7 @@ struct PunchReqEntry { tm: Instant, from_ip: String, to_ip: String, to_id: Strin
 static PUNCH_REQS: Lazy<TokioMutex<Vec<PunchReqEntry>>> = Lazy::new(|| TokioMutex::new(Vec::new()));
 const PUNCH_REQ_DEDUPE_SEC: u64 = 60;
 
+#[derive(Clone)]
 struct Inner {
     serial: i32,
     version: String,
@@ -77,7 +78,7 @@ struct Inner {
     mask: Option<Ipv4Network>,
     local_ip: String,
     sk: Option<sign::SecretKey>,
-    every1s_registration: Option<Registration>,
+    every1s_registration: Option<Arc<Registration>>,
 }
 
 #[derive(Clone)]
@@ -140,7 +141,7 @@ impl RendezvousServer {
                 version,
                 software_url,
                 sk,
-                every1s_registration: Registration::from_config()?,
+                every1s_registration: Registration::from_config()?.map(Arc::new),
                 mask,
                 local_ip,
             }),

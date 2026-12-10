@@ -1,0 +1,86 @@
+name: every1s Debian packages
+
+on:
+  push:
+    branches:
+      - every1s/integration
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deb-package:
+    name: Debian packages (${{ matrix.architecture }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            rust_target: x86_64-unknown-linux-musl
+            crossbuild_package: ''
+          - architecture: arm64
+            rust_target: aarch64-unknown-linux-musl
+            crossbuild_package: crossbuild-essential-arm64
+          - architecture: armhf
+            rust_target: armv7-unknown-linux-musleabihf
+            crossbuild_package: crossbuild-essential-armhf
+          - architecture: i386
+            rust_target: i686-unknown-linux-musl
+            crossbuild_package: crossbuild-essential-i386
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Compile server binaries
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          rustup toolchain install 1.90 --profile minimal
+          rustup override set 1.90
+          cargo install cross --locked --version 0.2.5
+          cross build --locked --release --all-features --target "$RUST_TARGET"
+
+      - name: Build Debian packages
+        env:
+          DEBIAN_ARCH: ${{ matrix.architecture }}
+          CROSSBUILD_PACKAGE: ${{ matrix.crossbuild_package }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          dependencies=(build-essential debhelper pkg-config)
+          if [[ -n "$CROSSBUILD_PACKAGE" ]]; then
+            dependencies+=("$CROSSBUILD_PACKAGE")
+          fi
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${dependencies[@]}"
+
+          mkdir -p debian-build/package/bin
+          install -m 0755 "target/$RUST_TARGET/release/"{hbbs,hbbr,rustdesk-utils} debian-build/package/bin/
+          cp -r debian systemd debian-build/package/
+          sed "s/{{ ARCH }}/$DEBIAN_ARCH/g" debian/control.tpl > debian-build/package/debian/control
+          (
+            cd debian-build/package
+            dpkg-buildpackage -us -uc -b -a"$DEBIAN_ARCH"
+          )
+
+          for component in hbbs hbbr utils; do
+            test -f debian-build/rustdesk-server-"$component"_*_"$DEBIAN_ARCH".deb
+          done
+
+      - name: Upload Debian packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-server-debian-${{ matrix.architecture }}
+          path: |
+            debian-build/rustdesk-server-hbbs_*_${{ matrix.architecture }}.deb
+            debian-build/rustdesk-server-hbbr_*_${{ matrix.architecture }}.deb
+            debian-build/rustdesk-server-utils_*_${{ matrix.architecture }}.deb
+          if-no-files-found: error
